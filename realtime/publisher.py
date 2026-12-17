@@ -43,6 +43,17 @@ def publish_event(branch_id, name, entity_id, table_id=None):
         )
 
 
+def publish_account_event(account_id, name, payload):
+    """Tell one customer-app account (every device it is signed in on)."""
+    channel_layer = get_channel_layer()
+    if channel_layer is None or account_id is None:
+        return
+    _send_on_commit(channel_layer,
+        f"app_account_{account_id}_events",
+        {"type": "broadcast_event", "name": name, "payload": payload},
+    )
+
+
 def publish_staff_event(staff_id, name, payload):
     """Send a targeted workflow notification through the existing Channels layer."""
     channel_layer = get_channel_layer()

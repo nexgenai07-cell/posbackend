@@ -278,10 +278,12 @@ class OrderSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_total(self, order):
+        from .charges import delivery_fee
+
         return sum(
             (item.price_snapshot * item.quantity for item in order.items.all() if item.status != OrderItemStatus.VOIDED),
             Decimal("0.00"),
-        )
+        ) + delivery_fee(order)
 
 
 class KitchenTicketItemSerializer(serializers.ModelSerializer):
@@ -470,7 +472,9 @@ class PublicOrderSerializer(serializers.ModelSerializer):
         return payment_request_cancelled_by_add(order.bill)
 
     def get_total(self, order):
+        from .charges import delivery_fee
+
         return sum(
             (item.price_snapshot * item.quantity for item in order.items.all() if item.status != OrderItemStatus.VOIDED),
             Decimal("0.00"),
-        )
+        ) + delivery_fee(order)

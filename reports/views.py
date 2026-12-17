@@ -149,10 +149,14 @@ class RecentOrdersView(BaseReportView):
             from django.db.models.functions import Coalesce
             from orders.models import OrderItem
             items = OrderItem.objects.filter(order_id=OuterRef("pk")).exclude(status="voided").values("order_id")
+            from delivery.models import OrderDelivery
             amounts = items.annotate(value=Sum(F("price_snapshot") * F("quantity"))).values("value")
+            fees = (OrderDelivery.objects.filter(order_id=OuterRef("pk")).exclude(order__status=OrderStatus.CANCELLED)
+                    .values("delivery_fee")[:1])
             quantities = items.annotate(value=Sum("quantity")).values("value")
             method = Payment.objects.filter(order_id=OuterRef("pk")).order_by("method").values("method")[:1]
-            orders = orders.annotate(report_method=Coalesce(Subquery(method, output_field=CharField()), Value("unpaid")), report_total=Coalesce(Subquery(amounts, output_field=DecimalField()), Decimal("0")),
+            orders = orders.annotate(report_method=Coalesce(Subquery(method, output_field=CharField()), Value("unpaid")), report_total=Coalesce(Subquery(amounts, output_field=DecimalField()), Decimal("0"))
+                                     + Coalesce(Subquery(fees, output_field=DecimalField()), Decimal("0")),
                                      report_items=Coalesce(Subquery(quantities, output_field=IntegerField()), 0))
             total = orders.aggregate(value=Sum("report_total"))["value"] or 0
             orders = ordering_filter(orders, params,
@@ -1037,7 +1041,9 @@ class OrderDetailsView(BaseReportView):
             voided_total = sum((i.price_snapshot * i.quantity for i in items if i.status == OrderItemStatus.VOIDED), Decimal("0"))
             paid = sum((p.amount for p in payments), Decimal("0"))
             tips = sum((p.tip or Decimal("0") for p in payments), Decimal("0"))
-            discount = items_total - paid if items_total > paid else Decimal("0")
+            from orders.charges import delivery_fee
+            owed = items_total + delivery_fee(order)
+            discount = owed - paid if owed > paid else Decimal("0")
             costs = cost_by_order[order.pk] if order.pk in cost_by_order else {"cost": Decimal("0"), "complete": not live}
             # An order whose lines took nothing from stock has no recipe cost to show.
             cost_complete = costs["complete"]

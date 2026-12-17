@@ -14,6 +14,8 @@ class ReviewSource(models.TextChoices):
     GUEST = "guest", "Guest (QR)"
     # Typed in by an owner/manager; shown on the website as a "Local Guide".
     ADMIN = "admin", "Added by admin"
+    # Left from the customer mobile app after the order was delivered/collected.
+    APP = "app", "Mobile app"
 
 
 class ReviewStatus(models.TextChoices):
@@ -37,10 +39,21 @@ class Review(BaseModel):
     # Unique: a bill can be reviewed once. Still unique for a soft-deleted
     # review, so deleting a guest's review never lets them post another.
     bill = models.OneToOneField(Bill, on_delete=models.SET_NULL, null=True, blank=True, related_name="review")
+    # A mobile-app order is reviewed once, like a bill: unique, and still
+    # unique if the review is soft-deleted.
+    order = models.OneToOneField("orders.Order", on_delete=models.SET_NULL, null=True, blank=True, related_name="review")
     customer = models.ForeignKey(Customer, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviews")
     name = models.CharField(max_length=80)
     rating = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    # How the delivery itself went (optional), apart from the food.
+    delivery_rating = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(5)])
     comment = models.TextField(blank=True, max_length=1000)
+    # The restaurant's public answer, shown with the review.
+    owner_reply = models.TextField(blank=True, max_length=1000)
+    replied_at = models.DateTimeField(null=True, blank=True)
+    replied_by = models.ForeignKey(
+        Staff, on_delete=models.SET_NULL, null=True, blank=True, related_name="review_replies")
     source = models.CharField(max_length=8, choices=ReviewSource.choices, default=ReviewSource.GUEST)
     status = models.CharField(max_length=10, choices=ReviewStatus.choices, default=ReviewStatus.PENDING)
     # The date shown on the website. Admins may backdate a review they copy in.

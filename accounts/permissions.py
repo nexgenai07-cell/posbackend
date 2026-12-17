@@ -84,3 +84,11 @@ class IsOrderStaff(BasePermission):
         return _role(request) in (
             StaffRole.OWNER, StaffRole.MANAGER, StaffRole.CASHIER, StaffRole.WAITER
         )
+
+
+class IsDeliveryStaff(BasePermission):
+    """The delivery board: staff who run mobile-app orders. A rider only ever
+    sees and acts on orders assigned to them (delivery/views.py)."""
+
+    def has_permission(self, request, view):
+        return _role(request) in (StaffRole.OWNER, StaffRole.MANAGER, StaffRole.CASHIER, StaffRole.RIDER)

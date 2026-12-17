@@ -12,6 +12,7 @@ class OrderSource(models.TextChoices):
     POS = "pos", "POS"
     QR = "qr", "QR"
     WEB = "web", "Website"
+    APP = "app", "Mobile app"
 
 
 class OrderStatus(models.TextChoices):
@@ -126,9 +127,16 @@ class Bill(models.Model):
             # constraint rather than opening a second bill. NULLS NOT DISTINCT
             # keeps it to one staff (customer-less) bill per table as well
             # (PostgreSQL 15+; SQLite ignores the option).
+            #
+            # Only for bills that HAVE a table. A mobile-app delivery/pickup
+            # order has no table and gets a bill of its own, so one customer
+            # may have several in flight; without this condition they would all
+            # collide on (NULL, customer) (docs/mobile-app-plan.md, M0 F2). The
+            # staff takeaway bill (no table, no customer) is not unique-guarded
+            # either, but nothing creates more than one of those.
             models.UniqueConstraint(
                 fields=["table", "customer"],
-                condition=~models.Q(status="closed"),
+                condition=~models.Q(status="closed") & models.Q(table__isnull=False),
                 name="one_open_bill_per_table_customer",
                 nulls_distinct=False,
             ),
@@ -403,3 +411,37 @@ class MoyasarPayment(models.Model):
 
     def __str__(self):
         return f"{self.payment_id} ({self.status})"
+
+
+class MoyasarRefund(models.Model):
+    """
+    The money-back leg of an online-paid mobile-app order that was rejected,
+    timed out or cancelled before the cashier accepted it
+    (docs/mobile-app-plan.md §6.3, M0 F4).
+
+    One row per payment (OneToOne): a payment is refunded in full, once. The
+    row is written BEFORE Moyasar is called, so a crash or a lost response can
+    never lead to a second refund request for the same payment — a retry sees
+    the row, asks Moyasar what happened to the payment, and finishes the job.
+    Not a BaseModel: it is a financial audit record.
+    """
+
+    PENDING = "pending"
+    REFUNDED = "refunded"
+    FAILED = "failed"
+    STATUSES = [(PENDING, "Pending"), (REFUNDED, "Refunded"), (FAILED, "Failed")]
+
+    payment = models.OneToOneField(MoyasarPayment, on_delete=models.PROTECT, related_name="refund")
+    amount_halalas = models.PositiveIntegerField()
+    status = models.CharField(max_length=10, choices=STATUSES, default=PENDING)
+    refund_id = models.CharField(max_length=64, blank=True)
+    error = models.CharField(max_length=255, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"Refund of {self.payment_id} ({self.status})"

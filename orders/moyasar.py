@@ -36,6 +36,11 @@ class MoyasarPaymentNotFound(RuntimeError):
     """Moyasar has no payment with that id (404) — a forged/garbage id."""
 
 
+class MoyasarRefundRejected(RuntimeError):
+    """Moyasar answered a refund with a 4xx: it will not do it (already refunded,
+    not refundable). Not retryable as-is; the message is Moyasar's own."""
+
+
 def is_configured():
     return bool(settings.MOYASAR_SECRET_KEY)
 
@@ -116,3 +121,51 @@ def webhook_secret_matches(payload):
     if not isinstance(received, str):
         return False
     return hmac.compare_digest(received, expected)
+
+
+def refund_payment(payment_id, amount_halalas):
+    """
+    Refund `amount_halalas` of a paid Moyasar payment and return the parsed
+    JSON. POST {MOYASAR_API_BASE}/payments/{id}/refund with {"amount": halalas}.
+
+    Checked against Moyasar's "Payment Flows" guide: POST
+    /v1/payments/{id}/refund with the SECRET key; no body refunds the full
+    charged amount, and an integer `amount` (halalas, never more than was
+    charged) refunds part of it; a refunded payment's status becomes
+    "refunded". The guide does not describe the response body, so nothing
+    here reads it beyond its `id`; the caller confirms with fetch_payment.
+    Callers (delivery/orders.py) record the attempt BEFORE calling, so a lost
+    response is never turned into a second refund.
+    """
+    if not is_configured():
+        raise MoyasarNotConfigured("MOYASAR_SECRET_KEY is not set")
+
+    url = f"{settings.MOYASAR_API_BASE.rstrip('/')}/payments/{payment_id}/refund"
+    try:
+        response = requests.post(
+            url,
+            json={"amount": int(amount_halalas)},
+            auth=(settings.MOYASAR_SECRET_KEY, ""),
+            timeout=_TIMEOUT_SECONDS,
+            headers={"Accept": "application/json"},
+        )
+    except requests.RequestException as exc:
+        logger.warning("Moyasar unreachable while refunding %s: %s", payment_id, exc)
+        raise MoyasarUnreachable(str(exc)) from exc
+
+    if response.status_code == 404:
+        raise MoyasarPaymentNotFound(payment_id)
+    if response.status_code >= 500:
+        raise MoyasarUnreachable(f"Moyasar returned {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if response.status_code in (401, 403):
+        logger.error("Moyasar rejected the refund credentials for %s: %s", payment_id, response.status_code)
+        raise MoyasarNotConfigured(f"Moyasar returned {response.status_code}")
+    if response.status_code >= 400:
+        message = payload.get("message") if isinstance(payload, dict) else ""
+        raise MoyasarRefundRejected(str(message or f"http {response.status_code}")[:255])
+    logger.info("Refunded Moyasar payment %s (%s halalas)", payment_id, amount_halalas)
+    return payload if isinstance(payload, dict) else {}

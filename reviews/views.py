@@ -195,6 +195,20 @@ class ReviewViewSet(BranchScopedQuerysetMixin, viewsets.ModelViewSet):
     def reject(self, request, pk=None):
         return self._moderate(request, ReviewStatus.REJECTED)
 
+    @action(detail=True, methods=["post"])
+    def reply(self, request, pk=None):
+        """POST {reply} — the restaurant's public answer; an empty reply removes it."""
+        review = self.get_object()
+        text = str(request.data.get("reply", "")).strip()
+        if len(text) > 1000:
+            return Response({"error": "error.fieldTooLong"}, status=status.HTTP_400_BAD_REQUEST)
+        review.owner_reply = text
+        review.replied_at = timezone.now() if text else None
+        review.replied_by = request.user if text else None
+        review.save(update_fields=["owner_reply", "replied_at", "replied_by", "updated_at"])
+        publish_event(review.branch_id, "review:updated", review.pk)
+        return Response(self.get_serializer(review).data)
+
     @action(detail=False, methods=["get"])
     def summary(self, request):
         """Counts per status for the sidebar badge and the page tabs."""

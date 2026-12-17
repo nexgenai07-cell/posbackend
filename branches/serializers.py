@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 
 from rest_framework import serializers
@@ -5,6 +6,8 @@ from rest_framework import serializers
 from common.validators import require_bilingual_pair
 
 from .models import Branch
+
+_HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 class BranchSerializer(serializers.ModelSerializer):
@@ -17,9 +20,16 @@ class BranchSerializer(serializers.ModelSerializer):
         model = Branch
         fields = [
             "id", "name_en", "name_ar", "address", "timezone", "currency",
-            "logo_url", "favicon_url", "created_at", "updated_at",
+            "logo_url", "favicon_url", "brand_color", "app_banner_url", "support_phone",
+            "closed_message_en", "closed_message_ar", "created_at", "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_brand_color(self, value):
+        value = (value or "").strip()
+        if value and not _HEX_COLOR.match(value):
+            raise serializers.ValidationError("error.brandColorInvalid")
+        return value
 
     def validate(self, attrs):
         require_bilingual_pair(attrs, self.instance, "name")
@@ -57,7 +67,20 @@ class PublicBranchSerializer(serializers.ModelSerializer):
     (requirement §17) and nothing else, and this endpoint is AllowAny.
     """
 
+    # What the customer app may do, from the owner's own Delivery settings.
+    # Absent settings read as "off / not chosen" (None), never as a built-in
+    # value. Nothing here exposes a number, a coordinate or a credential.
+    delivery = serializers.SerializerMethodField()
+
     class Meta:
         model = Branch
-        fields = ["id", "name_en", "name_ar", "logo_url", "favicon_url", "currency"]
+        fields = [
+            "id", "name_en", "name_ar", "logo_url", "favicon_url", "brand_color", "app_banner_url",
+            "support_phone", "closed_message_en", "closed_message_ar", "currency", "delivery",
+        ]
         read_only_fields = fields
+
+    def get_delivery(self, branch):
+        from delivery.services import public_flags
+
+        return public_flags(branch)

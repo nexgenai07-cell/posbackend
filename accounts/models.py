@@ -15,6 +15,7 @@ class StaffRole(models.TextChoices):
     CASHIER = "cashier", "Cashier"
     WAITER = "waiter", "Waiter"
     KITCHEN = "kitchen", "Kitchen"
+    RIDER = "rider", "Delivery rider"
 
 
 class Staff(BaseModel):

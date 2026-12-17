@@ -68,6 +68,50 @@ def _get_table_id_for_session(raw_token):
     return Table.objects.filter(session_token=token).values_list("id", flat=True).first()
 
 
+@database_sync_to_async
+def _account_id_for_token(raw_token):
+    from customers.app_auth import ACCOUNT_CLAIM, CustomerAccessToken, _live_account
+    from rest_framework_simplejwt.exceptions import TokenError
+
+    try:
+        token = CustomerAccessToken(raw_token)
+    except TokenError:
+        return None
+    account = _live_account(token.get(ACCOUNT_CLAIM))
+    return account.pk if account else None
+
+
+class AppAccountConsumer(AsyncWebsocketConsumer):
+    """
+    One group per customer-app account (docs/mobile-app-plan.md §6.4): live
+    order updates for the signed-in customer, on every device they use.
+
+    wss://host/ws/app/orders/?token=<customer access token>. JWTAuthMiddleware
+    sees the same ?token= first and, because a customer token is a different
+    token type, simply leaves scope["staff"] empty; this consumer then checks
+    the token as a customer token. Only this account's own events are ever in
+    its group (realtime/publisher.publish_account_event).
+    """
+
+    async def connect(self):
+        query_string = self.scope.get("query_string", b"").decode()
+        raw_token = parse_qs(query_string).get("token", [None])[0]
+        account_id = await _account_id_for_token(raw_token) if raw_token else None
+        if account_id is None:
+            await self.close(code=4001)
+            return
+        self.group_name = f"app_account_{account_id}_events"
+        await self.channel_layer.group_add(self.group_name, self.channel_name)
+        await self.accept()
+
+    async def disconnect(self, close_code):
+        if hasattr(self, "group_name"):
+            await self.channel_layer.group_discard(self.group_name, self.channel_name)
+
+    async def broadcast_event(self, event):
+        await self.send(text_data=json.dumps({"name": event["name"], "payload": event["payload"]}))
+
+
 class TableSessionConsumer(AsyncWebsocketConsumer):
     """
     One group per table, for a customer's phone (Phase 13) — no staff/JWT

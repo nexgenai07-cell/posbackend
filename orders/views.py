@@ -51,6 +51,7 @@ from .serializers import (
     additional_batch_item_ids,
 )
 from .billing import delete_if_draft, free_table_if_nothing_on_it
+from .charges import delivery_fee
 from .services import BillLocked, get_or_create_open_order
 from .codes import resolve_order_code
 from .workflow import (
@@ -179,7 +180,9 @@ def _billable_items(order):
 
 
 def _order_total(order):
-    return sum((item.price_snapshot * item.quantity for item in _billable_items(order)), Decimal("0.00"))
+    from .charges import delivery_fee
+
+    return sum((item.price_snapshot * item.quantity for item in _billable_items(order)), Decimal("0.00")) + delivery_fee(order)
 
 
 def _set_payment_status(order, value, actor, event, details=None):
@@ -614,7 +617,7 @@ class CancelOrderView(APIView):
         )
         return Response({
             "allowed": allowed,
-            "total": sum((item.price_snapshot * item.quantity for item in live_items), Decimal("0")),
+            "total": sum((item.price_snapshot * item.quantity for item in live_items), Decimal("0")) + delivery_fee(order),
             # Partial refunds already gave some back; cancelling returns the rest.
             "refund": paid - (order.refunded_amount or Decimal("0")),
             "cooked_plates": sum(item.quantity for item in live_items if item.status in _COOKED_ITEM_STATUSES),
@@ -640,7 +643,7 @@ class CancelOrderView(APIView):
                 return Response({"error": "error.cancelReasonRequired"}, status=status.HTTP_400_BAD_REQUEST)
             kitchen_lines = list(order.items.filter(status__in=_KITCHEN_LINE_STATUSES))
             live_items = list(order.items.exclude(status=OrderItemStatus.VOIDED))
-            total = sum((item.price_snapshot * item.quantity for item in live_items), Decimal("0"))
+            total = sum((item.price_snapshot * item.quantity for item in live_items), Decimal("0")) + delivery_fee(order)
             # Dispatched lines already took their ingredients out of stock; the
             # food exists, so that stock is waste now, not a sale.
             sale_movements = StockMovement.objects.filter(
@@ -677,6 +680,12 @@ class CancelOrderView(APIView):
                 # An invoiced sale is reversed by a credit note, after commit.
                 from zatca import pos as zatca_pos
                 zatca_pos.order_cancelled(order.pk, actor=request.user)
+                if order.source == OrderSource.APP:
+                    # An online payment goes back to the customer by itself (M0 F4).
+                    # After commit: never call the gateway inside the transaction.
+                    from delivery.orders import refund_after_cancel
+                    order_pk = order.pk
+                    transaction.on_commit(lambda: refund_after_cancel(order_pk))
             _notify_order_staff(order, "order:cancelled", request.user.pk)
             if kitchen_lines:
                 _notify_kitchen(order, "order:cancelled", request.user.pk, kitchen_lines)
@@ -1089,7 +1098,7 @@ class KitchenTicketsView(ListAPIView):
             qs = qs.filter(source=OrderSource.POS, table__isnull=False)
         elif order_type == "takeaway":
             qs = qs.filter(source=OrderSource.POS, table__isnull=True)
-        elif order_type in (OrderSource.QR, OrderSource.WEB):
+        elif order_type in (OrderSource.QR, OrderSource.WEB, OrderSource.APP):
             qs = qs.filter(source=order_type)
         elif order_type:
             return qs.none()

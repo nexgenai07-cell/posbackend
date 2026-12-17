@@ -51,4 +51,9 @@ urlpatterns = [
     path('api/', include('imports.urls')),
     path('api/', include('zatca.urls')),
     path('api/', include('vat_returns.urls')),
+    path('api/', include('delivery.urls')),
+    path('api/app/delivery/', include('delivery.app_urls')),
+    path('api/app/orders/', include('delivery.order_urls')),
+    path('api/app/', include('customers.app_urls')),
+    path('api/app/', include('notifications.urls')),
 ]

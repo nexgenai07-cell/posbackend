@@ -5,7 +5,10 @@ TERMINAL_ORDER_STATUSES = {OrderStatus.PAID, OrderStatus.CLOSED, OrderStatus.CAN
 
 ALLOWED_ORDER_TRANSITIONS = {
     OrderStatus.OPEN: {OrderStatus.PENDING_CASHIER, OrderStatus.CANCELLED},
-    OrderStatus.PENDING_CASHIER: {OrderStatus.AWAITING_WAITER, OrderStatus.CANCELLED},
+    # PENDING_CASHIER -> CONFIRMED is the mobile-app "accept": a delivery or
+    # pickup order has no waiter, so the cashier confirms it directly
+    # (delivery/orders.py accept_order). The waiter flow is unchanged.
+    OrderStatus.PENDING_CASHIER: {OrderStatus.AWAITING_WAITER, OrderStatus.CONFIRMED, OrderStatus.CANCELLED},
     OrderStatus.AWAITING_WAITER: {OrderStatus.CONFIRMED, OrderStatus.PENDING_CASHIER, OrderStatus.CANCELLED},
     OrderStatus.CONFIRMED: {OrderStatus.SENT, OrderStatus.PENDING_CASHIER, OrderStatus.CANCELLED},
     OrderStatus.SENT: {OrderStatus.PREPARING, OrderStatus.READY, OrderStatus.SERVED, OrderStatus.PENDING_CASHIER, OrderStatus.CANCELLED},
@@ -51,6 +54,10 @@ def transition_order(order, to_status, actor, event, *, details=None, extra_fiel
     order.status = to_status
     order.save(update_fields=update_fields)
     record_order_event(order, actor, event, details=details, from_status=from_status, to_status=to_status)
+    if order.source == "app":
+        # Keep the customer-facing delivery status in step (delivery/orders.py).
+        from delivery.orders import sync_delivery_status
+        sync_delivery_status(order)
     return True
 
 

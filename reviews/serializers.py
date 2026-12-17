@@ -15,12 +15,13 @@ class ReviewSerializer(serializers.ModelSerializer):
     class Meta:
         model = Review
         fields = [
-            "id", "name", "rating", "comment", "source", "status", "posted_at",
-            "bill", "bill_code", "table_label", "customer_phone",
+            "id", "name", "rating", "delivery_rating", "comment", "source", "status", "posted_at",
+            "owner_reply", "replied_at", "order", "bill", "bill_code", "table_label", "customer_phone",
             "moderated_at", "moderated_by_name", "created_by_name", "created_at",
         ]
         read_only_fields = [
-            "id", "source", "status", "bill", "bill_code", "table_label", "customer_phone",
+            "id", "source", "status", "delivery_rating", "owner_reply", "replied_at", "order",
+            "bill", "bill_code", "table_label", "customer_phone",
             "moderated_at", "moderated_by_name", "created_by_name", "created_at",
         ]
 
@@ -54,7 +55,7 @@ class PublicReviewSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Review
-        fields = ["id", "name", "rating", "comment", "source", "posted_at"]
+        fields = ["id", "name", "rating", "comment", "source", "posted_at", "owner_reply"]
         read_only_fields = fields
 
 

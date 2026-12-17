@@ -357,6 +357,7 @@ def _is_settled(order):
 
 
 def _sale_for(orders):
+    from orders.charges import delivery_fee
     from orders.models import OrderItemStatus
 
     lines, names, per_order, items = [], {}, {}, []
@@ -378,9 +379,39 @@ def _sale_for(orders):
                 "quantity": item.quantity, "unit_price": str(item.price_snapshot),
                 "total": str(item.price_snapshot * item.quantity),
             })
+        # The delivery fee of a mobile-app order is part of what was charged,
+        # so it is an invoice line too (docs/mobile-app-plan.md, M0 F1). It is
+        # the LAST line of its order, which credit notes rely on to line the
+        # stored sale lines up with the receipt items.
+        fee = delivery_fee(order)
+        if fee > _ZERO:
+            key = f"{order.pk}-delivery"
+            category = _delivery_fee_category(order)
+            lines.append(vat.SaleLine(key=key, quantity=1, unit_gross=fee, category=category))
+            names[key] = "رسوم التوصيل | Delivery fee"
+            per_order.setdefault(str(order.pk), []).append(
+                {"key": key, "name": names[key], "quantity": 1, "unit_gross": str(fee), "category": category})
+            items.append({
+                "order_id": order.pk, "key": key, "name_en": "Delivery fee", "name_ar": "رسوم التوصيل",
+                "variant_en": "", "variant_ar": "", "quantity": 1, "unit_price": str(fee), "total": str(fee),
+            })
     if sum((line.unit_gross * line.quantity for line in lines), _ZERO) <= _ZERO:
         lines = []  # a free order isn't a sale to invoice
     return {"lines": lines, "names": names, "per_order": per_order, "items": items}
+
+
+def _delivery_fee_category(order):
+    """The VAT category the owner/accountant chose for the delivery fee
+    (DeliverySettings.delivery_fee_vat_category). Delivery cannot be switched
+    on without it unless delivery is free, so a priced fee always has one."""
+    from delivery.models import DeliverySettings
+
+    chosen = (DeliverySettings.objects.filter(branch_id=order.branch_id)
+              .values_list("delivery_fee_vat_category", flat=True).first())
+    if not chosen:
+        log.warning("Order %s has a delivery fee but no VAT category is set; invoicing it at the standard rate",
+                    order.pk)
+    return chosen or vat.VatCategory.STANDARD
 
 
 def _item_name(item):
@@ -441,6 +472,9 @@ def _party(buyer):
 def _order_type(order):
     if order.source == "pos":
         return "dine_in" if order.table_id else "takeaway"
+    if order.source == "app":
+        info = getattr(order, "delivery_info", None)
+        return info.fulfillment if info is not None else "delivery"
     return order.source  # qr / web
 
 

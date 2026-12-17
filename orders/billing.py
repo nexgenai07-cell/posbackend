@@ -72,12 +72,14 @@ def billable_orders(bill):
 def order_total(order):
     """One order's total, excluding voided items. Decimal throughout — a
     float would quietly lose halalas on a long bill."""
+    from .charges import delivery_fee
+
     return sum(
         (item.price_snapshot * item.quantity
          for item in order.items.all()
          if item.status != OrderItemStatus.VOIDED),
         _ZERO,
-    )
+    ) + delivery_fee(order)
 
 
 def bill_total(bill):
@@ -279,6 +281,45 @@ def request_payment(bill, method, actor=None):
     notify_cashiers(bill, event, repeat=already_requested)
     logger.info("Bill %s pay requested (%s), total %s", bill.pk, method, bill_total(bill))
     return bill
+
+
+def request_prepayment(bill, method, actor=None):
+    """
+    open -> pay_requested for a mobile-app order paid online BEFORE it reaches
+    the kitchen (docs/mobile-app-plan.md, M0 F2). Same state change as
+    request_payment, minus the "everything served" check that only makes sense
+    for a table that eats first and pays last, and without the table/cashier
+    notifications. Caller must hold a lock on `bill`.
+    """
+    if bill.status == BillStatus.PAID:
+        raise BillTransitionError("error.billAlreadyPaid")
+    if bill.status == BillStatus.CLOSED:
+        raise BillTransitionError("error.billClosed")
+    if not billable_orders(bill):
+        raise BillTransitionError("error.billEmpty")
+    if amount_outstanding(bill) <= _ZERO:
+        raise BillTransitionError("error.billNothingDue")
+
+    bill.status = BillStatus.PAY_REQUESTED
+    bill.requested_method = method
+    # Kept across retries: the Moyasar metadata carries this exact value, so a
+    # customer who retries a declined card is still matched to the same request.
+    bill.pay_requested_at = bill.pay_requested_at or timezone.now()
+    bill.save(update_fields=["status", "requested_method", "pay_requested_at", "updated_at"])
+    for order in billable_orders(bill):
+        record_order_event(
+            order, actor, "bill_pay_requested",
+            details={"bill_id": bill.pk, "method": method, "total": str(bill_total(bill)),
+                     "amount_due": str(amount_outstanding(bill))},
+        )
+    return bill
+
+
+def close_app_bill(bill_id):
+    """Close the bill of a mobile-app order that is over (delivered, collected,
+    or cancelled and refunded). Its own bill, so there is no table to release."""
+    Bill.objects.filter(pk=bill_id).exclude(status=BillStatus.CLOSED).update(
+        status=BillStatus.CLOSED, closed_at=timezone.now())
 
 
 def reopen_for_additional_items(bill, actor=None):
@@ -624,6 +665,16 @@ def mark_bill_paid(bill_id, method, actor=None, moyasar=None, *, cash_tendered=N
             actor=actor, moyasar=moyasar,
             cash={"tendered": cash_tendered, "change": change} if cash_tendered is not None else None,
         )
+
+        # A mobile-app order waiting for this payment is released to the
+        # cashier only now, from the verified payment (M0 F2/§6.3).
+        bill_pk = bill.pk
+
+        def _release_app_orders():
+            from delivery.orders import release_after_payment
+            release_after_payment(bill_pk)
+
+        transaction.on_commit(_release_app_orders)
 
         if bill.table_id:
             bill.table.mark_needs_bill()  # paid but not yet released by a cashier

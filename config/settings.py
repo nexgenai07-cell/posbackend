@@ -72,6 +72,8 @@ INSTALLED_APPS = [
     'realtime',
     'zatca',
     'vat_returns',
+    'delivery',
+    'notifications',
 ]
 
 MIDDLEWARE = [
@@ -240,6 +242,18 @@ REST_FRAMEWORK = {
         # POST /api/reviews/qr/ — one review per bill, so a guest submits once;
         # the headroom covers a typo'd phone or a shared restaurant wifi IP.
         'review': '10/min',
+        # Customer mobile app (docs/mobile-app-plan.md). These scopes have NO
+        # built-in rate: they come from the environment and an empty value
+        # switches the endpoint off (503 error.throttleNotConfigured) — see
+        # common/throttling.FailClosedScopedRateThrottle. Format is DRF's,
+        # e.g. APP_THROTTLE_REGISTER=10/hour
+        'app-register': env('APP_THROTTLE_REGISTER', default=''),
+        'app-refresh': env('APP_THROTTLE_REFRESH', default=''),
+        'app-otp-request': env('APP_THROTTLE_OTP_REQUEST', default=''),
+        'app-otp-verify': env('APP_THROTTLE_OTP_VERIFY', default=''),
+        'app-delivery-check': env('APP_THROTTLE_DELIVERY_CHECK', default=''),
+        'app-order': env('APP_THROTTLE_ORDER', default=''),
+        'app-order-pay': env('APP_THROTTLE_ORDER_PAY', default=''),
     },
 }
 
@@ -254,6 +268,33 @@ SIMPLE_JWT = {
     'USER_ID_FIELD': 'id',
     'USER_ID_CLAIM': 'staff_id',
 }
+
+# Customer mobile app tokens (customers/app_auth.py). A different token type
+# from the staff tokens above, so neither kind is ever accepted where the
+# other is expected. The app has no sign-in screen, so the refresh token is
+# long-lived and lives only in the phone's secure storage.
+CUSTOMER_JWT = {
+    'ACCESS_LIFETIME': timedelta(minutes=env.int('CUSTOMER_ACCESS_MINUTES', default=60)),
+    'REFRESH_LIFETIME': timedelta(days=env.int('CUSTOMER_REFRESH_DAYS', default=90)),
+}
+
+# One-time codes, used only when a branch's verification_mode is whatsapp/sms
+# (docs/mobile-app-plan.md §4A). No built-in values: 0 / blank means "not
+# configured" and OTP is refused (fail closed) until every one is set.
+OTP_CODE_TTL_SECONDS = env.int('OTP_CODE_TTL_SECONDS', default=0)
+OTP_MAX_VERIFY_ATTEMPTS = env.int('OTP_MAX_VERIFY_ATTEMPTS', default=0)
+OTP_MAX_SENDS = env.int('OTP_MAX_SENDS', default=0)
+OTP_SEND_WINDOW_SECONDS = env.int('OTP_SEND_WINDOW_SECONDS', default=0)
+# An approved WhatsApp *authentication* template (distinct from the marketing
+# template above). Its shape must match what Meta approved.
+WHATSAPP_OTP_TEMPLATE_NAME = env('WHATSAPP_OTP_TEMPLATE_NAME', default='')
+WHATSAPP_OTP_TEMPLATE_LANGUAGE = env('WHATSAPP_OTP_TEMPLATE_LANGUAGE', default='')
+
+# Push notifications to the customer app (notifications/push.py). Expo's public
+# push endpoint; blank EXPO_PUSH_URL switches pushes off. EXPO_ACCESS_TOKEN is
+# only needed if the Expo project has push security enabled.
+EXPO_PUSH_URL = env('EXPO_PUSH_URL', default='https://exp.host/--/api/v2/push/send')
+EXPO_ACCESS_TOKEN = env('EXPO_ACCESS_TOKEN', default='')
 
 # CORS — restaurant-admin's Vite dev server needs to be listed here,
 # e.g. CORS_ALLOWED_ORIGINS=http://localhost:5173
@@ -407,3 +448,15 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+
+# Error reporting (common/sentry.py). Off unless SENTRY_DSN is set; personal data
+# is stripped from every event before it is sent. The trace sample rate is the
+# operator's choice (0 = no performance traces).
+from common.sentry import init_sentry  # noqa: E402
+
+init_sentry(
+    env('SENTRY_DSN', default=''),
+    environment=env('SENTRY_ENVIRONMENT', default=''),
+    traces_sample_rate=env.float('SENTRY_TRACES_SAMPLE_RATE', default=0.0),
+)

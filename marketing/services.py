@@ -16,7 +16,7 @@ from django.db.models import Count, Max, Q
 from django.utils import timezone
 
 from customers.models import Customer, MarketingConsent
-from customers.services import normalize_phone
+from customers.services import normalize_phone, phone_key
 from orders.models import OrderStatus
 
 from .models import AudienceConsent, CampaignRecipient, RecipientStatus
@@ -65,6 +65,11 @@ def audience_queryset(branch, *, consent, min_orders, ordered_within_days, not_o
             last_order=Max("orders__opened_at", filter=not_cancelled),
         )
         .filter(marketing_consent__in=CONSENT_STATES[consent])
+        # Marketing goes only to verified numbers (docs/mobile-app-plan.md
+        # §6.1): a consent given from an app account whose phone nobody proved
+        # makes no number targetable. POS/QR customers (no account) are
+        # governed by the consent rules above, as before.
+        .filter(Q(account__isnull=True) | Q(account__phone_verified_at__isnull=False))
     )
 
     if min_orders:
@@ -113,7 +118,37 @@ def sendable_customers(queryset, limit=MAX_RECIPIENTS):
     cheap; if the customer table ever reaches a size where it is not, the fix
     is a stored normalised-phone column, not a second definition of "valid".
     """
-    return [customer for customer in queryset[:limit] if to_international(customer.phone)]
+    customers = [customer for customer in queryset[:limit] if to_international(customer.phone)]
+    return _one_message_per_phone(customers)
+
+
+def _one_message_per_phone(customers):
+    """
+    One message per phone number, and none for a number that ANY customer row
+    in its branch has opted out of.
+
+    An app account with an unverified phone gets its own Customer row, so one
+    real person can appear as several rows (a till customer plus an app
+    account). The most restrictive answer wins: a duplicate row that is still
+    opted in must never override an opt-out.
+    """
+    if not customers:
+        return customers
+    opted_out = {
+        (branch_id, phone_key(phone))
+        for branch_id, phone in Customer.objects.filter(
+            branch_id__in={customer.branch_id for customer in customers},
+            marketing_consent=MarketingConsent.OPTED_OUT,
+        ).values_list("branch_id", "phone")
+    }
+    seen, kept = set(), []
+    for customer in customers:
+        key = (customer.branch_id, phone_key(customer.phone))
+        if key in opted_out or key in seen:
+            continue
+        seen.add(key)
+        kept.append(customer)
+    return kept
 
 
 def message_template(campaign):
