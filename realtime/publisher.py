@@ -56,6 +56,10 @@ def publish_account_event(account_id, name, payload):
 
 def publish_staff_event(staff_id, name, payload):
     """Send a targeted workflow notification through the existing Channels layer."""
+    if staff_id is not None:
+        from notifications.staff_push import push_staff_event
+
+        push_staff_event(staff_id, name, payload)
     channel_layer = get_channel_layer()
     if channel_layer is None or staff_id is None:
         return

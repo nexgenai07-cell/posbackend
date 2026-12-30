@@ -18,6 +18,8 @@ import os
 
 from django.contrib import admin
 from django.urls import include, path
+from accounts.views import WaiterOptionsView
+from notifications.staff_views import StaffDeviceView
 
 # The admin is the one screen that isn't the React app, so it says which
 # product it belongs to instead of the default "Django administration".
@@ -56,4 +58,6 @@ urlpatterns = [
     path('api/app/orders/', include('delivery.order_urls')),
     path('api/app/', include('customers.app_urls')),
     path('api/app/', include('notifications.urls')),
+    path('api/waiters/', WaiterOptionsView.as_view(), name='waiter-options'),
+    path('api/staff-devices/', StaffDeviceView.as_view(), name='staff-devices'),
 ]

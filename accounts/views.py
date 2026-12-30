@@ -20,7 +20,7 @@ from common.geofence import validate_branch_location
 
 from .authentication import resolve_staff
 from .models import Shift, ShiftTemplate, Staff, StaffRole
-from .permissions import IsOwner, IsOwnerOrManager
+from .permissions import IsCashierStaff, IsOwner, IsOwnerOrManager
 from .serializers import (
     AttendanceSettingsSerializer,
     ChangePasswordSerializer,
@@ -297,6 +297,17 @@ class StaffViewSet(BranchScopedQuerysetMixin, viewsets.ModelViewSet):
             shift.clock_out = now
             shift.save(update_fields=["clock_out", "updated_at"])
         return Response(ShiftSerializer(shift).data)
+
+
+class WaiterOptionsView(APIView):
+    """Id and name of the active waiters, so a cashier can assign one. The full
+    staff list stays owner/manager only."""
+
+    permission_classes = [IsCashierStaff]
+
+    def get(self, request):
+        waiters = Staff.objects.filter(branch_id=request.user.branch_id, role=StaffRole.WAITER, is_active=True)
+        return Response(list(waiters.order_by("name").values("id", "name")))
 
 
 class ShiftTemplateViewSet(viewsets.ModelViewSet):
