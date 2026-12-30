@@ -314,7 +314,13 @@ def release_after_payment(bill_id):
     every app order on that bill still waiting for money now goes to the cashier."""
     for order_id in Order.objects.filter(bill_id=bill_id, source=OrderSource.APP).values_list("pk", flat=True):
         with transaction.atomic():
-            order = Order.objects.select_for_update().select_related("customer", "branch").get(pk=order_id)
+            # Order.customer is nullable (SET_NULL), so select_related("customer")
+            # would make this a LEFT OUTER JOIN — Postgres refuses FOR UPDATE on
+            # the nullable side of one ("FOR UPDATE cannot be applied to the
+            # nullable side of an outer join"). Order.branch is not nullable, so
+            # it alone is safe to eager-load here (see the same reasoning next to
+            # orders/billing.py's mark_bill_paid, which hit this first).
+            order = Order.objects.select_for_update().select_related("branch").get(pk=order_id)
             info = getattr(order, "delivery_info", None)
             if (info is None or info.delivery_status != DeliveryStatus.AWAITING_PAYMENT
                     or order.payment_status != PaymentStatus.PAID or order.status != OrderStatus.OPEN):
@@ -365,7 +371,10 @@ def reject_order(order, actor, reason):
 def cancel_by_customer(order, account):
     """Allowed only before the cashier accepts."""
     with transaction.atomic():
-        order = Order.objects.select_for_update().select_related("customer").get(pk=order.pk)
+        # Order.customer is nullable: select_related("customer") + select_for_update()
+        # is a LEFT OUTER JOIN under FOR UPDATE, which Postgres refuses. See the note
+        # by release_after_payment above.
+        order = Order.objects.select_for_update().get(pk=order.pk)
         info = getattr(order, "delivery_info", None)
         if order.customer is None or order.customer.account_id != account.pk or info is None:
             raise OrderRefused("error.notFound", 404)
@@ -379,7 +388,9 @@ def cancel_app_order(order, *, actor, reason, event, by):
     """Cancel an app order that has not reached the kitchen, void its lines,
     reverse the invoice if one was issued and refund an online payment."""
     with transaction.atomic():
-        order = Order.objects.select_for_update().select_related("customer", "branch").get(pk=order.pk)
+        # See the note by release_after_payment above: Order.customer is nullable,
+        # so it cannot be in select_related() under select_for_update() on Postgres.
+        order = Order.objects.select_for_update().select_related("branch").get(pk=order.pk)
         if order.status == OrderStatus.CANCELLED:
             return order  # idempotent
         if order.source != OrderSource.APP or order.status not in _BEFORE_KITCHEN:
@@ -509,7 +520,11 @@ def verify_online_payment(order, payment_id):
 
 
 def _locked(order_id):
-    order = Order.objects.select_for_update().select_related("customer", "branch").get(pk=order_id)
+    # See the note by release_after_payment above: Order.customer is nullable,
+    # so it cannot be in select_related() under select_for_update() on Postgres.
+    # This helper backs every delivery-board action (assign/accept/reject/
+    # out-for-delivery/delivered/collected/failed), so this bug reached all of them.
+    order = Order.objects.select_for_update().select_related("branch").get(pk=order_id)
     info = getattr(order, "delivery_info", None)
     if order.source != OrderSource.APP or info is None:
         raise OrderRefused("error.notFound", 404)
